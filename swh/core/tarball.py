@@ -1,4 +1,4 @@
-# Copyright (C) 2015-2025  The Software Heritage developers
+# Copyright (C) 2015-2026  The Software Heritage developers
 # See the AUTHORS file at the top-level directory of this distribution
 # License: GNU General Public License version 3, or any later version
 # See top-level LICENSE file for more information
@@ -171,11 +171,20 @@ def _unpack_nar(narpath: str, extract_path: str) -> str:
 
 def register_new_archive_formats():
     """Register new archive formats to uncompress"""
-    registered_formats = [f[0] for f in shutil.get_unpack_formats()]
+    # All the file extensions that are already registered in shutil.
+    registered_extensions: set[str] = set()
+
+    for _, extensions, _ in shutil.get_unpack_formats():
+        for extension in extensions:
+            registered_extensions.add(extension)
+
     for name, extensions, function in ADDITIONAL_ARCHIVE_FORMATS:
-        if name in registered_formats:
-            continue
-        shutil.register_unpack_format(name, extensions, function)
+        # Does this format have any extensions that aren't registered?
+        unregistered_extensions = set(extensions).difference(registered_extensions)
+
+        if len(unregistered_extensions) > 0:
+            # Yes. Register just those extensions.
+            shutil.register_unpack_format(name, list(unregistered_extensions), function)
 
 
 def uncompress(tarpath: str, dest: str):
