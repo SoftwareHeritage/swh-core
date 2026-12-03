@@ -3,12 +3,15 @@
 # License: GNU General Public License version 3, or any later version
 # See top-level LICENSE file for more information
 
+import types
+
 import pytest
 
 from swh.core.api import (
     RemoteException,
     RPCClient,
     RPCServerApp,
+    StreamTimeout,
     encode_data_server,
     error_handler,
     remote_api_endpoint,
@@ -42,6 +45,27 @@ class RPCTest:
     def raise_expectedexc(self):
         raise ExpectedException("that was expected")
 
+    @remote_api_endpoint("stream_endpoint", stream=True)
+    def stream_endpoint(self):
+        for i in range(1000):
+            yield i
+
+    @remote_api_endpoint("stream_endpoint_exception", stream=True)
+    def stream_endpoint_exception(self):
+        for i in range(1000):
+            if i == 500:
+                raise ValueError("error")
+            yield i
+
+    @remote_api_endpoint(
+        "stream_endpoint_infinite_loop", stream=True, stream_timeout=0.5
+    )
+    def stream_endpoint_infinite_loop(self):
+        i = 0
+        while True:
+            yield i
+            i += 1
+
 
 # this class is used on the client part. We cannot inherit from RPCTest
 # because the automagic metaclass based code that generates the RPCClient
@@ -70,6 +94,20 @@ class RPCTest2:
     def raise_expectedexc(self):
         return "nothing"
 
+    @remote_api_endpoint("stream_endpoint", stream=True)
+    def stream_endpoint(self):
+        pass
+
+    @remote_api_endpoint("stream_endpoint_exception", stream=True)
+    def stream_endpoint_exception(self):
+        pass
+
+    @remote_api_endpoint(
+        "stream_endpoint_infinite_loop", stream=True, stream_timeout=0.5
+    )
+    def stream_endpoint_infinite_loop(self):
+        pass
+
 
 class RPCTestClient(RPCClient):
     backend_class = RPCTest2
@@ -97,6 +135,12 @@ def swh_rpc_client_class():
     # This fixture is used by the 'swh_rpc_client' fixture
     # which is defined in swh/core/pytest_plugin.py
     return RPCTestClient
+
+
+@pytest.fixture(params=["application/json", "application/x-msgpack"])
+def swh_rpc_client(swh_rpc_client, request):
+    swh_rpc_client.content_type = request.param
+    return swh_rpc_client
 
 
 def test_api_client_endpoint_missing(swh_rpc_client):
@@ -174,3 +218,38 @@ def test_api_expected_exception_no_sentry_capture(swh_rpc_client, mocker):
     assert exc_info.value.__notes__ == [
         "Request: POST mock://example.com/raises_expectedexc"
     ]
+
+
+def test_api_endpoint_stream_response(swh_rpc_client):
+    res = swh_rpc_client.stream_endpoint()
+    assert isinstance(res, types.GeneratorType)
+    assert list(res) == list(range(1000))
+
+
+def test_api_endpoint_stream_response_exception(swh_rpc_client):
+    res = swh_rpc_client.stream_endpoint_exception()
+    assert isinstance(res, types.GeneratorType)
+    partial_res = []
+
+    with pytest.raises(RemoteException) as exc_info:
+        for i in res:
+            partial_res.append(i)
+
+    assert partial_res == list(range(500))
+
+    passed_exc = exc_info.value.args[0]
+
+    assert isinstance(passed_exc, ValueError)
+    assert passed_exc.args[0] == "error"
+
+
+def test_api_endpoint_stream_response_with_timeout(swh_rpc_client):
+    res = swh_rpc_client.stream_endpoint_infinite_loop()
+    assert isinstance(res, types.GeneratorType)
+
+    partial_res = []
+    with pytest.raises(StreamTimeout):
+        for i in res:
+            partial_res.append(i)
+
+    assert partial_res

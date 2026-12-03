@@ -1,4 +1,4 @@
-# Copyright (C) 2015-2020  The Software Heritage developers
+# Copyright (C) 2015-2026  The Software Heritage developers
 # See the AUTHORS file at the top-level directory of this distribution
 # License: GNU General Public License version 3, or any later version
 # See top-level LICENSE file for more information
@@ -9,9 +9,10 @@ import datetime
 from enum import Enum
 from functools import partial
 import json
+import time
 import traceback
 import types
-from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
 from uuid import UUID
 
 import iso8601
@@ -125,26 +126,63 @@ class MsgpackExtTypeCodes(Enum):
     LONG_NEG_INT = 2
 
 
-def encode_data_client(data: Any, extra_encoders=None) -> bytes:
-    try:
-        return msgpack_dumps(data, extra_encoders=extra_encoders)
-    except OverflowError as e:
-        raise ValueError("Limits were reached. Please, check your input.\n" + str(e))
+def encode_data_client(
+    data: Any, content_type, extra_encoders: Optional[List[EncoderT]] = None
+) -> bytes:
+    if content_type.startswith("application/x-msgpack"):
+        try:
+            return msgpack_dumps(data, extra_encoders=extra_encoders)
+        except OverflowError as e:
+            raise ValueError(
+                "Limits were reached. Please, check your input.\n" + str(e)
+            )
+    elif content_type.startswith("application/json"):
+        return json_dumps(data, extra_encoders=extra_encoders)
+    else:
+        raise ValueError(f"Wrong content type {content_type} for API response")
 
 
-def decode_response(response: Response, extra_decoders=None) -> Any:
+def decode_response(
+    response: Response, extra_decoders: Optional[Dict[str, Callable]] = None
+) -> Any:
     content_type = response.headers["content-type"]
 
     if content_type.startswith("application/x-msgpack"):
         r = msgpack_loads(response.content, extra_decoders=extra_decoders)
     elif content_type.startswith("application/json"):
-        r = json_loads(response.text, extra_decoders=extra_decoders)
+        r = json_loads(response.content, extra_decoders=extra_decoders)
     elif content_type.startswith("text/"):
         r = response.text
     else:
         raise ValueError("Wrong content type `%s` for API response" % content_type)
 
     return r
+
+
+def decode_response_stream(
+    response: Response,
+    chunk_size,
+    extra_decoders: Optional[Dict[str, Callable]] = None,
+    stream_timeout: Optional[float] = None,
+) -> Iterable[Any]:
+    content_type = response.headers["content-type"]
+
+    if content_type.startswith("application/x-msgpack"):
+        yield from msgpack_loads_stream(
+            response.iter_content(chunk_size),
+            extra_decoders=extra_decoders,
+            stream_timeout=stream_timeout,
+        )
+    elif content_type.startswith("application/json"):
+        yield from json_loads_stream(
+            response.iter_lines(decode_unicode=True),
+            extra_decoders=extra_decoders,
+            stream_timeout=stream_timeout,
+        )
+    elif content_type.startswith("text/"):
+        yield response.text
+    else:
+        raise ValueError("Wrong content type `%s` for API response" % content_type)
 
 
 class SWHJSONEncoder(json.JSONEncoder):
@@ -171,7 +209,7 @@ class SWHJSONEncoder(json.JSONEncoder):
 
     """
 
-    def __init__(self, extra_encoders=None, **kwargs):
+    def __init__(self, extra_encoders: Optional[List[EncoderT]] = None, **kwargs):
         super().__init__(**kwargs)
         self.encoders = get_encoders(extra_encoders, with_json=True)
 
@@ -213,7 +251,7 @@ class SWHJSONDecoder(json.JSONDecoder):
 
     """
 
-    def __init__(self, extra_decoders=None, **kwargs):
+    def __init__(self, extra_decoders: Optional[Dict[str, Callable]] = None, **kwargs):
         super().__init__(**kwargs)
         self.decoders = get_decoders(extra_decoders, with_json=True)
 
@@ -236,12 +274,37 @@ class SWHJSONDecoder(json.JSONDecoder):
         return self.decode_data(data), index
 
 
-def json_dumps(data: Any, extra_encoders=None) -> str:
-    return json.dumps(data, cls=SWHJSONEncoder, extra_encoders=extra_encoders)
+def json_dumps(data: Any, extra_encoders: Optional[List[EncoderT]] = None) -> bytes:
+    return json.dumps(data, cls=SWHJSONEncoder, extra_encoders=extra_encoders).encode()
 
 
-def json_loads(data: str, extra_decoders=None) -> Any:
+def json_loads(
+    data: bytes, extra_decoders: Optional[Dict[str, Callable]] = None
+) -> Any:
     return json.loads(data, cls=SWHJSONDecoder, extra_decoders=extra_decoders)
+
+
+def json_loads_stream(
+    data_stream: Iterable[str],
+    extra_decoders: Optional[Dict[str, Callable]] = None,
+    stream_timeout: Optional[float] = None,
+) -> Iterable[Any]:
+    start_time = time.monotonic()
+    for data in data_stream:
+        obj = json.loads(data, cls=SWHJSONDecoder, extra_decoders=extra_decoders)
+        if isinstance(obj, BaseException):
+            from swh.core.api import RemoteException
+
+            raise RemoteException(payload=obj)
+        yield obj
+        if stream_timeout is not None:
+            elapsed_time = time.monotonic() - start_time
+            if elapsed_time > stream_timeout:
+                from swh.core.api import StreamTimeout
+
+                raise StreamTimeout(
+                    f"Processing of stream response was aborted after {elapsed_time} seconds"
+                )
 
 
 def _encode_types(obj: Any, encoders: List[EncoderT] = ENCODERS) -> Any:
@@ -270,7 +333,7 @@ def _encode_types(obj: Any, encoders: List[EncoderT] = ENCODERS) -> Any:
     return obj
 
 
-def msgpack_dumps(data: Any, extra_encoders=None) -> bytes:
+def msgpack_dumps(data: Any, extra_encoders: Optional[List[EncoderT]] = None) -> bytes:
     """Write data as a msgpack stream"""
     encode_types = _encode_types
     if extra_encoders:
@@ -285,7 +348,28 @@ def msgpack_dumps(data: Any, extra_encoders=None) -> bytes:
     )
 
 
-def msgpack_loads(data: bytes, extra_decoders=None) -> Any:
+def ext_hook(code: int, data: bytes) -> int:
+    if code == MsgpackExtTypeCodes.LONG_INT.value:
+        return int.from_bytes(data, "big")
+    elif code == MsgpackExtTypeCodes.LONG_NEG_INT.value:
+        return -int.from_bytes(data, "big")
+    raise ValueError("Unknown msgpack extended code %s" % code)
+
+
+def decode_types(obj: Any, decoders: Dict[str, Callable]) -> Any:
+    # Support for current encodings
+    if set(obj.keys()) == {b"d", b"swhtype"}:
+        decoder = decoders.get(obj[b"swhtype"])
+        if decoder:
+            return decoder(obj[b"d"])
+
+    # Fallthrough
+    return obj
+
+
+def msgpack_loads(
+    data: bytes, extra_decoders: Optional[Dict[str, Callable]] = None
+) -> Any:
     """Read data as a msgpack stream.
 
     .. Caution::
@@ -294,28 +378,52 @@ def msgpack_loads(data: bytes, extra_decoders=None) -> Any:
     """
     decoders = get_decoders(extra_decoders)
 
-    def ext_hook(code, data):
-        if code == MsgpackExtTypeCodes.LONG_INT.value:
-            return int.from_bytes(data, "big")
-        elif code == MsgpackExtTypeCodes.LONG_NEG_INT.value:
-            return -int.from_bytes(data, "big")
-        raise ValueError("Unknown msgpack extended code %s" % code)
-
-    def decode_types(obj):
-        # Support for current encodings
-        if set(obj.keys()) == {b"d", b"swhtype"}:
-            decoder = decoders.get(obj[b"swhtype"])
-            if decoder:
-                return decoder(obj[b"d"])
-
-        # Fallthrough
-        return obj
-
     return msgpack.unpackb(
         data,
         raw=False,
-        object_hook=decode_types,
+        object_hook=partial(decode_types, decoders=decoders),
         ext_hook=ext_hook,
         strict_map_key=False,
         timestamp=3,  # convert Timestamp in datetime objects (tz UTC)
     )
+
+
+def msgpack_loads_stream(
+    data_stream: Iterable[bytes],
+    extra_decoders: Optional[Dict[str, Callable]] = None,
+    stream_timeout: Optional[float] = None,
+) -> Iterable[Any]:
+    """Read data as a msgpack stream.
+
+    .. Caution::
+       This function is used by swh.journal to decode the contents of the
+       journal. This function **must** be kept backwards-compatible.
+    """
+    decoders = get_decoders(extra_decoders)
+
+    unpacker = msgpack.Unpacker(
+        raw=False,
+        object_hook=partial(decode_types, decoders=decoders),
+        ext_hook=ext_hook,
+        strict_map_key=False,
+        timestamp=3,  # convert Timestamp in datetime objects (tz UTC)
+        max_buffer_size=200 * 1024 * 1024,
+    )
+
+    start_time = time.monotonic()
+    for data in data_stream:
+        unpacker.feed(data)
+        for obj in unpacker:
+            if isinstance(obj, BaseException):
+                from swh.core.api import RemoteException
+
+                raise RemoteException(payload=obj)
+            yield obj
+        if stream_timeout is not None:
+            elapsed_time = time.monotonic() - start_time
+            if elapsed_time > stream_timeout:
+                from swh.core.api import StreamTimeout
+
+                raise StreamTimeout(
+                    f"Processing of stream response was aborted after {elapsed_time} seconds"
+                )

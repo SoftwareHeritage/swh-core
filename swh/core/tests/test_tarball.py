@@ -185,17 +185,37 @@ def test_uncompress_file_narbz2(tmp_path, datadir):
 
 def test_register_new_archive_formats(prepare_shutil_state):
     """Registering new archive formats should be fine"""
+    # Nothing should be registered yet.
     unpack_formats_v1 = [f[0] for f in shutil.get_unpack_formats()]
+
     for format_id in tarball.ADDITIONAL_ARCHIVE_FORMATS:
         assert format_id[0] not in unpack_formats_v1
 
-    # when
+    # Register one of the extensions for the nar format. We have to give the format a different
+    # name, otherwise it will be overwritten when its other extensions are added.
+    shutil.register_unpack_format("nar2", [".nar"], lambda narpath, extract_path: "")
+
+    # Register our additional extensions. We shouldn't get an error about a nar extension
+    # already being registered, because calling this function should register only its other
+    # extensions.
     tarball.register_new_archive_formats()
 
-    # then
-    unpack_formats_v2 = [f[0] for f in shutil.get_unpack_formats()]
-    for format_id in tarball.ADDITIONAL_ARCHIVE_FORMATS:
-        assert format_id[0] in unpack_formats_v2
+    # All our additional extensions.
+    additional_extensions: set[str] = set()
+
+    for _, extensions, _ in tarball.ADDITIONAL_ARCHIVE_FORMATS:
+        for extension in extensions:
+            additional_extensions.add(extension)
+
+    # All the registered extensions.
+    registered_extensions: set[str] = set()
+
+    for _, extensions, _ in shutil.get_unpack_formats():
+        for extension in extensions:
+            registered_extensions.add(extension)
+
+    # All the additional extensions should have been registered.
+    assert additional_extensions.issubset(registered_extensions)
 
 
 def test_uncompress_archives(tmp_path, datadir):
