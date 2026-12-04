@@ -1,4 +1,4 @@
-# Copyright (C) 2015-2022  The Software Heritage developers
+# Copyright (C) 2015-2026  The Software Heritage developers
 # See the AUTHORS file at the top-level directory of this distribution
 # License: GNU General Public License version 3, or any later version
 # See top-level LICENSE file for more information
@@ -65,7 +65,9 @@ class ServerTestFixtureBaseClass(metaclass=abc.ABCMeta):
 
         worker_fn = self.define_worker_function()
 
-        self.process = multiprocessing.Process(
+        # Python 3.14 uses forkserver mode by default which requires every arguments
+        # passed to Process being pickle serializable but Flask application is not
+        self.process = multiprocessing.get_context("fork").Process(
             target=worker_fn, args=(self.app, self.port)
         )
         self.process.start()
