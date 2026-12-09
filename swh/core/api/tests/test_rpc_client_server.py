@@ -5,6 +5,7 @@
 
 import types
 
+from psycopg.errors import AdminShutdown
 import pytest
 
 from swh.core.api import (
@@ -12,6 +13,7 @@ from swh.core.api import (
     RPCClient,
     RPCServerApp,
     StreamTimeout,
+    TransientRemoteException,
     encode_data_server,
     error_handler,
     remote_api_endpoint,
@@ -57,6 +59,10 @@ class RPCTest:
                 raise ValueError("error")
             yield i
 
+    @remote_api_endpoint("stream_endpoint_admin_shutdown", stream=True)
+    def stream_endpoint_admin_shutdown(self):
+        raise AdminShutdown("terminating connection due to administrator command")
+
     @remote_api_endpoint(
         "stream_endpoint_infinite_loop", stream=True, stream_timeout=0.5
     )
@@ -100,6 +106,10 @@ class RPCTest2:
 
     @remote_api_endpoint("stream_endpoint_exception", stream=True)
     def stream_endpoint_exception(self):
+        pass
+
+    @remote_api_endpoint("stream_endpoint_admin_shutdown", stream=True)
+    def stream_endpoint_admin_shutdown(self):
         pass
 
     @remote_api_endpoint(
@@ -253,3 +263,14 @@ def test_api_endpoint_stream_response_with_timeout(swh_rpc_client):
             partial_res.append(i)
 
     assert partial_res
+
+
+def test_api_endpoint_stream_admin_shutdown(swh_rpc_client):
+    res = swh_rpc_client.stream_endpoint_admin_shutdown()
+    assert isinstance(res, types.GeneratorType)
+
+    with pytest.raises(TransientRemoteException) as exc_info:
+        list(res)
+
+    assert exc_info.value.response.status_code == 503
+    assert exc_info.value.args[0]["type"] == "AdminShutdown"

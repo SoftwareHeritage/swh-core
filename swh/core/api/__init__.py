@@ -592,6 +592,7 @@ class RPCClient(metaclass=MetaRPCClient):
         chunk_size: int,
         stream_timeout: Optional[float] = None,
     ) -> Iterable[Any]:
+        self.raise_for_status(response)
         yield from decode_response_stream(
             response,
             chunk_size,
