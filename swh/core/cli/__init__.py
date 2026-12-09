@@ -131,7 +131,7 @@ def setup_config(ctx, config_file, options=None):
 
     ctx.ensure_object(dict)
     if config_file and ctx.info_name != "swh":
-        logger.warn(
+        logger.warning(
             f"Using 'swh {ctx.info_name} --config-file {config_file}' is deprecated, "
             f"use 'swh --config-file {config_file} {ctx.info_name}' instead"
         )

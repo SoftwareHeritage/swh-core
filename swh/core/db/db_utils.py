@@ -178,7 +178,7 @@ def swh_db_upgrade(
     if db_module is None:
         raise ValueError("Unable to retrieve the module of the database")
     if ":" in db_module and ":" not in modname:
-        logger.warn(
+        logger.warning(
             f"modname {modname} should have been given as a backend reference "
             "(<package>:<cls>); this can happen for swh package not yet updated "
             "to swh.core>=3.6; using 'postgresql' as cls."
@@ -535,7 +535,7 @@ def initialize_database_for_module(
     try:
         swh_set_db_version(conninfo, version)
     except psycopg.errors.UniqueViolation:
-        logger.warn(
+        logger.warning(
             "Version already set by db init scripts. "
             f"This generally means the swh.{modname} package needs to be "
             "updated for swh.core>=1.2"
