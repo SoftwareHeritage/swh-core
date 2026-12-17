@@ -490,10 +490,7 @@ class RPCClient(metaclass=MetaRPCClient):
             },
             **requests_opts,
         )
-        if (
-            requests_opts.get("stream")
-            or response.headers.get("transfer-encoding") == "chunked"
-        ):
+        if requests_opts.get("stream"):
             chunk_size = requests_opts.pop("chunk_size", self.chunk_size)
             return self._decode_stream_response(
                 response, chunk_size, stream_timeout=stream_timeout
@@ -514,10 +511,7 @@ class RPCClient(metaclass=MetaRPCClient):
         response = self.raw_verb(
             "get", endpoint, headers={"accept": self.content_type}, **requests_opts
         )
-        if (
-            requests_opts.get("stream")
-            or response.headers.get("transfer-encoding") == "chunked"
-        ):
+        if requests_opts.get("stream"):
             chunk_size = requests_opts.pop("chunk_size", self.chunk_size)
             return self._decode_stream_response(
                 response, chunk_size, stream_timeout=stream_timeout
